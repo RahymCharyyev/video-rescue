@@ -1,7 +1,7 @@
 {
   "name": "video-rescue",
   "productName": "Video Rescue",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Восстановление оборванных видеозаписей (Sony RSV, MP4/MOV без индекса)",
   "author": "Code Craft Tm",
   "license": "GPL-2.0-or-later",

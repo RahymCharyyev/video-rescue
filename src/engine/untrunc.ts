@@ -13,6 +13,8 @@ export interface UntruncOptions {
   skipUnknown?: boolean;
   stretchVideo?: boolean;
   dontWrite?: boolean;
+  /** Newer Sony RSV with GOP layout (untrunc -rsv-ben) */
+  rsvBen?: boolean;
   /** Patched untrunc: write ftyp+moov only (env UNTRUNC_MOOV_ONLY) */
   moovOnly?: boolean;
   signal?: AbortSignal;
@@ -34,6 +36,7 @@ export interface UntruncResult {
 
 export function buildArgs(o: UntruncOptions): string[] {
   const args = ['-n'];
+  if (o.rsvBen) args.push('-rsv-ben');
   if (o.skipUnknown) args.push('-s');
   if (o.stretchVideo) args.push('-sv');
   if (o.dontWrite) args.push('-dw');
@@ -91,7 +94,7 @@ export function runUntrunc(o: UntruncOptions): Promise<UntruncResult> {
       }
       logLines.push(line);
       o.onLog?.(line);
-      if (/reading mdat from truncated file/.test(line)) setPhase('scan', 'Поиск кадров и звука');
+      if (/reading mdat from truncated file|using RSV Ben recovery mode/.test(line)) setPhase('scan', 'Поиск кадров и звука');
       if (/Info: saving/.test(line)) setPhase('write', 'Запись файла');
       const f = parseFound(line);
       if (f) {

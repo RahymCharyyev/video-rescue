@@ -8,7 +8,7 @@ type Env = Awaited<ReturnType<typeof window.api.env>>;
 type OffsetState =
   | { status: 'idle' }
   | { status: 'probing' }
-  | { status: 'ok'; offset: number; packets: number }
+  | { status: 'ok'; offset: number; packets: number; rsvBen?: boolean }
   | { status: 'fail'; message: string };
 
 const KIND_LABEL: Record<string, { text: string; tone: 'warn' | 'bad' | 'ok' }> = {
@@ -154,7 +154,7 @@ export default function App() {
     window.api.detectOffset(refPath, analysis).then(
       (d) => {
         if (cancelled) return;
-        if (d.best) setOffset({ status: 'ok', offset: d.best.offset, packets: d.best.packets });
+        if (d.best) setOffset({ status: 'ok', offset: d.best.offset, packets: d.best.packets, rsvBen: d.best.rsvBen });
         else setOffset({ status: 'fail', message: d.tried[0]?.message ?? 'кадры не найдены' });
       },
       (e) => !cancelled && setOffset({ status: 'fail', message: (e as Error).message }),
@@ -163,6 +163,10 @@ export default function App() {
       cancelled = true;
     };
   }, [analysis, refPath]);
+
+  useEffect(() => {
+    if (offset.status === 'ok' && offset.rsvBen && !manualOffset.trim() && mode === 'inplace') setMode('copy');
+  }, [offset, manualOffset, mode]);
 
   useEffect(() => {
     if (mode !== 'copy' || !output) return;
@@ -201,8 +205,10 @@ export default function App() {
         ? offset.offset
         : undefined;
 
-  const inplaceAllowed = analysis?.kind === 'no-moov' || analysis?.kind === 'garbage-header';
-  const copyNeed = (analysis?.size ?? 0) + 64 * 1024 * 1024;
+  const rsvBen = offset.status === 'ok' && !!offset.rsvBen && manualOffsetNum === undefined;
+  const inplaceAllowed = (analysis?.kind === 'no-moov' || analysis?.kind === 'garbage-header') && !rsvBen;
+  const dataBytes = analysis ? analysis.size - (analysis.fillTailBytes > 1024 * 1024 ? analysis.fillTailBytes : 0) : 0;
+  const copyNeed = dataBytes + 64 * 1024 * 1024;
   const copyEnough = outFree === null || outFree >= copyNeed;
 
   const blockers = useMemo(() => {
@@ -212,7 +218,12 @@ export default function App() {
     if (!refPath) b.push('Нужен эталон: целое видео с той же камеры и с теми же настройками.');
     if (needsOffset && effectiveOffset === undefined) b.push('Не найдено начало видеоданных.');
     if (mode === 'copy' && !copyEnough) b.push('Не хватает места для копии — выберите другую папку или режим «На месте».');
-    if (mode === 'inplace' && !inplaceAllowed) b.push('Этот файл можно чинить только в режиме «Копия».');
+    if (mode === 'inplace' && !inplaceAllowed)
+      b.push(
+        rsvBen
+          ? 'Этот RSV начинается сразу с данных — на месте его не починить, выберите «Новый файл».'
+          : 'Этот файл можно чинить только в режиме «Новый файл».',
+      );
     return b;
   }, [env, analysis, refPath, needsOffset, effectiveOffset, mode, copyEnough, inplaceAllowed]);
 
@@ -228,7 +239,8 @@ export default function App() {
       broken: brokenPath,
       reference: refPath,
       mode,
-      dataOffset: needsOffset || manualOffsetNum !== undefined ? effectiveOffset : undefined,
+      dataOffset: !rsvBen && (needsOffset || manualOffsetNum !== undefined) ? effectiveOffset : undefined,
+      rsvBen,
       output: mode === 'copy' ? output : undefined,
       overwrite: mode === 'copy' && overwrite,
       skipUnknown: mode === 'copy' && skipUnknown,
@@ -382,9 +394,14 @@ export default function App() {
               {needsOffset && refPath && (
                 <div className="offset">
                   {offset.status === 'probing' && <span className="muted">Ищу, где начинаются видеоданные…</span>}
-                  {offset.status === 'ok' && (
+                  {offset.status === 'ok' && !offset.rsvBen && (
                     <span className="ok-text">
                       ✓ Видеоданные начинаются с байта {offset.offset.toLocaleString('ru-RU')}
+                    </span>
+                  )}
+                  {offset.status === 'ok' && offset.rsvBen && (
+                    <span className="ok-text">
+                      ✓ Формат Sony RSV новых камер (данные блоками GOP) — восстановим специальным режимом. Только в новый файл.
                     </span>
                   )}
                   {offset.status === 'fail' && (
@@ -410,7 +427,7 @@ export default function App() {
                   <input type="radio" name="mode" checked={mode === 'copy'} onChange={() => setMode('copy')} disabled={running} />
                   <div>
                     <strong>Новый файл</strong>
-                    <span>Исходник не трогается. Нужно ~{bytes(analysis.size)} свободного места.</span>
+                    <span>Исходник не трогается. Нужно ~{bytes(dataBytes)} свободного места.</span>
                     {mode === 'copy' && (
                       <div className="out-row">
                         <code title={output}>{output}</code>

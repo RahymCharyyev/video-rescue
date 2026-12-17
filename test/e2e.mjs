@@ -117,6 +117,32 @@ const rsv = path.join(dir, 'CLIP0003.RSV');
   fs.writeFileSync(zeros, Buffer.alloc(4 * 1024 * 1024));
   const { analysis } = await analyze(zeros);
   check('C: all-zero file reported as empty', analysis.kind === 'empty', analysis.kind);
+
+  const ff = path.join(dir, 'CLIP0006.MP4');
+  fs.writeFileSync(ff, Buffer.alloc(9 * 1024 * 1024 + 123, 0xff));
+  const r = await analyze(ff);
+  check('C: all-0xFF file reported as empty', r.analysis.kind === 'empty' && r.analysis.fillByte === 255, r.analysis.kind);
+  check('C: 0xFF note explains erased flash', r.analysis.notes.some((n) => n.includes('0xFF')));
+}
+
+// --- Case D: real data only at the start, the rest is 0xFF (erased / unreadable card) ----------
+{
+  const part = path.join(dir, 'CLIP0007.MP4');
+  const keep = Math.floor(srcBuf.length * 0.4);
+  const buf = Buffer.alloc(srcBuf.length, 0xff);
+  srcBuf.copy(buf, 0, 0, keep);
+  fs.writeFileSync(part, buf);
+  const { analysis } = await analyze(part);
+  check('D: detected as no-moov', analysis.kind === 'no-moov', analysis.kind);
+  const tailOk = Math.abs(analysis.fillTailBytes - (srcBuf.length - keep)) < 64;
+  check('D: 0xFF tail measured', analysis.fillByte === 255 && tailOk, `${analysis.fillTailBytes} vs ${srcBuf.length - keep}`);
+  check('D: note says only the start has data', analysis.notes.some((n) => n.includes('Данные есть только')));
+  const out = path.join(dir, 'D_copy.mp4');
+  const r = await repair(bin, { broken: part, reference: ref, mode: 'copy', output: out }, noop, noop);
+  check('D copy: ok', r.ok, r.error);
+  const d = r.ok ? duration(out) : 0;
+  check('D copy: duration ~23 s', d > 20 && d < 26, `${d}s`);
+  check('D copy: decodes cleanly', r.ok && decodes(out));
 }
 
 fs.rmSync(dir, { recursive: true, force: true });

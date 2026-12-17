@@ -38,8 +38,10 @@ export async function probeOffset(bin: string, reference: string, broken: Analys
   const videoPackets = video.reduce((s, [, v]) => s + v, 0);
   const windowIsWhole = end === broken.size;
   const stopped = r.prematureEndPercent;
-  // A wrong offset makes untrunc give up almost immediately.
-  const ok = videoPackets > 0 && (stopped === undefined || stopped >= (windowIsWhole ? 1 : 50));
+  // A wrong offset makes untrunc give up almost immediately. A Sony RSV that starts with
+  // rtmd at byte 0 but uses the GOP layout also stops early, so demand more of the window there.
+  const need = windowIsWhole ? 1 : broken.startsWithRtmd && offset === 0 ? 90 : 50;
+  const ok = videoPackets > 0 && (stopped === undefined || stopped >= need);
   return {
     offset,
     ok,
@@ -58,6 +60,12 @@ export async function detectDataOffset(bin: string, referencePath: string, broke
     const r = await probeOffset(bin, referencePath, broken, c.offset, signal);
     tried.push(r);
     if (r.ok) return { best: r, tried };
+  }
+  // Newer Sony cameras (FX3, FX30, A7 IV…) write RSV in GOP blocks starting at byte 0:
+  // the normal scan fails on it, untrunc's dedicated -rsv-ben mode handles it.
+  if (broken.startsWithRtmd && ref?.movie.tracks.some((t) => t.codec === 'rtmd')) {
+    const best: ProbeResult = { offset: 0, ok: true, rsvBen: true, packets: 0 };
+    return { best, tried };
   }
   return { tried };
 }
@@ -88,31 +96,40 @@ export async function repair(
   if (broken.kind === 'empty') return fail(broken.notes.join(' ') || 'В файле нет данных');
 
   let dataOffset = plan.dataOffset;
+  let rsvBen = !!plan.rsvBen;
   if (dataOffset === undefined && broken.kind === 'no-moov') dataOffset = broken.offsetCandidates[0]?.offset;
-  if (dataOffset === undefined && broken.kind === 'garbage-header') {
+  if (dataOffset === undefined && !rsvBen && broken.kind === 'garbage-header') {
     onProgress({ phase: 'prepare', percent: 30, message: 'Ищу начало видеоданных' });
     const d = await detectDataOffset(bin, plan.reference, broken, signal);
     if (!d.best) return fail('Не удалось найти начало видеоданных. Проверьте, что эталон снят той же камерой с теми же настройками.');
     dataOffset = d.best.offset;
-    log(`Начало данных: байт ${dataOffset}`);
+    rsvBen = !!d.best.rsvBen;
+    log(rsvBen ? 'Формат Sony RSV с блоками GOP — режим untrunc -rsv-ben' : `Начало данных: байт ${dataOffset}`);
   }
-  // Data ends where the zero tail starts (camera preallocated but never wrote).
-  const dataEnd = broken.size - (broken.zeroTailBytes > 1024 * 1024 ? broken.zeroTailBytes : 0);
+  // Data ends where the filler tail starts (preallocated but never written, or erased flash).
+  const dataEnd = broken.size - (broken.fillTailBytes > 1024 * 1024 ? broken.fillTailBytes : 0);
+
+  if (rsvBen && plan.mode === 'inplace') {
+    return fail('Этот RSV начинается сразу с данных — перед ними нет места для заголовка, поэтому починить его на месте нельзя. Используйте режим «Новый файл».');
+  }
+  if (rsvBen && plan.skipUnknown) return fail('Пропуск неизвестных участков (-s) несовместим с режимом Sony RSV (-rsv-ben).');
 
   if (plan.mode === 'copy') {
     let out = plan.output ?? defaultOutput(plan.broken);
     if (!plan.overwrite) out = await uniquePath(out);
     const free = await freeSpace(path.dirname(out));
-    if (free !== null && free < broken.size + 64 * 1024 * 1024) {
+    const need = dataEnd + 64 * 1024 * 1024;
+    if (free !== null && free < need) {
       return fail(
-        `Недостаточно места: нужно ~${gb(broken.size)} ГБ, свободно ${gb(free)} ГБ. Освободите место, выберите другую папку или используйте режим «На месте».`,
+        `Недостаточно места: нужно ~${gb(need)} ГБ, свободно ${gb(free)} ГБ. Освободите место или выберите другую папку${rsvBen ? '' : ' (или режим «На месте»)'}.`,
       );
     }
     if (plan.overwrite) await fsp.unlink(out).catch(() => undefined);
-    const useRange = broken.kind === 'garbage-header' || plan.dataOffset !== undefined;
+    const useRange = !rsvBen && (broken.kind === 'garbage-header' || plan.dataOffset !== undefined);
     const r = await runUntrunc({
       bin, reference: plan.reference, broken: plan.broken, dst: out,
       range: useRange && dataOffset !== undefined ? [dataOffset, dataEnd] : undefined,
+      rsvBen,
       skipUnknown: plan.skipUnknown, stretchVideo: plan.stretchVideo, signal, onProgress, onLog: log,
     });
     if (r.aborted) return fail('Отменено');

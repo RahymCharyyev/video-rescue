@@ -36,8 +36,12 @@ export interface Analysis {
   mdat?: AtomInfo;
   /** Possible offsets where sample data begins, best first. */
   offsetCandidates: OffsetCandidate[];
-  /** Portion of the file that is all zeros at the end (preallocated, never written). */
-  zeroTailBytes: number;
+  /** Bytes at the end of the file that hold only a filler byte (0x00 or 0xFF): preallocated
+   *  but never written, or flash blocks that could not be read / were erased. */
+  fillTailBytes: number;
+  fillByte?: 0 | 255;
+  /** File starts directly with Sony rtmd data, no header at all (newer Sony RSV, e.g. FX3/FX30/A7 IV). */
+  startsWithRtmd?: boolean;
   notes: string[];
 }
 
@@ -90,6 +94,8 @@ export interface SonyClipMeta {
 
 export interface ProbeResult {
   offset: number;
+  /** Sony GOP-layout RSV: untrunc must run with -rsv-ben (whole file, from byte 0) */
+  rsvBen?: boolean;
   ok: boolean;
   packets: number;
   /** "premature end" position reported by untrunc, % of the probed window */
@@ -105,6 +111,8 @@ export interface RepairPlan {
   mode: RepairMode;
   /** Data offset in the broken file. Required for garbage-header files. */
   dataOffset?: number;
+  /** Newer Sony RSV (GOP layout): untrunc -rsv-ben. Copy mode only. */
+  rsvBen?: boolean;
   /** Copy mode: output file path. Default: <dir>/<name>_fixed.mp4 */
   output?: string;
   /** Copy mode: allow replacing an existing output (the user confirmed it in a save dialog) */
